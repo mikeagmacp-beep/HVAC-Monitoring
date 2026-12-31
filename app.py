@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from daikin import FANS, MODES, DaikinClient, DaikinError, DemoClient, demo_history
-from energy import TZ, analyse, hours_for, is_open
+from energy import TZ, analyse, hours_for, is_open, periods
 
 env = os.environ.get
 USER, PASSWORD = env("DAIKIN_USERNAME", ""), env("DAIKIN_PASSWORD", "")
@@ -30,10 +30,13 @@ AI_MODEL = env("AI_MODEL") or ("openai/gpt-oss-120b" if GROQ_KEY else "claude-so
 CONTROL = DEMO or env("CONTROL_ENABLED", "").lower() == "true"
 SECRET = (env("SECRET_KEY") or secrets.token_hex(32)).encode()
 POLL = max(30, int(env("POLL_SECONDS", "60")))
+OFF_GRACE = 1800  # if a turn-off cannot be sent on time, keep trying for 30 minutes
 MAX_GAP = 300  # do not guess energy across gaps longer than this
 DB = env("DB_PATH", "energy.db")
 if DEMO:  # simulated data never shares a file with real history
     DB = str(Path(DB).with_name("demo.db"))
+# On Render without a disk, the server can sleep and lose its data, so a schedule cannot be relied on.
+TEMPORARY = bool(env("RENDER")) and not os.path.ismount(Path(DB).resolve().parent)
 if (not DEMO or AI_KEY) and len(APP_PASSWORD) < 10:
     raise SystemExit("Set APP_PASSWORD (10+ characters) before using real units or an AI key.")
 
@@ -67,6 +70,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS samples(unit TEXT, ts INTEGER, on_ INTEGER, mode TEXT, set_temp REAL,
           room REAL, power REAL, secs REAL, kwh REAL, PRIMARY KEY(unit, ts)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS samples_ts ON samples(ts);
+        CREATE TABLE IF NOT EXISTS auto_off(unit TEXT, end_ INTEGER, extra INTEGER DEFAULT 0, done INTEGER DEFAULT 0, PRIMARY KEY(unit, end_));
         CREATE TABLE IF NOT EXISTS actions(ts INTEGER, unit TEXT, before_ TEXT, command TEXT, source TEXT, result TEXT);
         CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT);""")
         if DEMO:
@@ -107,10 +111,56 @@ async def refresh():
         live.update(units=units, at=now, error="")
 
 
+def off_times(uid, h, now):
+    """(end, end including any extension, already handled, start) for each nearby operating period, in seconds."""
+    with db() as c:
+        saved = {r[0]: r[1:] for r in c.execute("SELECT end_,extra,done FROM auto_off WHERE unit=?", (uid,))}
+    out = []
+    for start, end in periods(h, datetime.fromtimestamp(now, TZ)):
+        e = int(end.timestamp())
+        extra, done = saved.get(e, (0, 0))
+        out.append((e, e + extra, done, int(start.timestamp())))
+    return out
+
+
+def next_off(uid, now=None):
+    """The turn-off that is coming up for the period now running, or None."""
+    h, now = settings()["units"].get(uid), now or time.time()
+    if not h or not h.get("auto_off") or not CONTROL:
+        return None
+    return next((t for t in off_times(uid, h, now) if t[3] <= now < t[1] and not t[2] and t[0] > h["since"]), None)
+
+
+async def run_schedule():
+    """Turn a unit off once when its hours end. If someone turns it on again afterwards, leave it on."""
+    if not CONTROL:
+        return
+    now, units = time.time(), settings()["units"]
+    for u in list(live["units"]):
+        h = units.get(u["id"])
+        if not h or not h.get("auto_off"):
+            continue
+        for end, due, done, _ in off_times(u["id"], h, now):
+            if done or end <= h["since"] or not due <= now < due + OFF_GRACE:
+                continue
+            finished = is_open(h, datetime.fromtimestamp(now, TZ)) or (u["online"] and not u["on"])
+            if not finished and u["online"]:
+                try:
+                    finished = (await apply(u["id"], {"on": False}, "automatic schedule"))["confirmed"]
+                except HTTPException as e:
+                    print("automatic turn-off failed, will retry:", e.status_code, flush=True)
+            if finished:
+                with db() as c, c:
+                    c.execute("""INSERT INTO auto_off(unit,end_,done) VALUES(?,?,1)
+                        ON CONFLICT(unit,end_) DO UPDATE SET done=1""", (u["id"], end))
+                    c.execute("DELETE FROM auto_off WHERE end_<?", (int(now) - 7 * 86400,))
+
+
 async def poller():
     while True:
         try:
             await refresh()
+            await run_schedule()
         except Exception as e:
             print("poll failed:", type(e).__name__, flush=True)
         await asyncio.sleep(POLL)
@@ -172,9 +222,14 @@ class Hours(BaseModel):
     workdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(max_length=7)
 
 
+class UnitHours(Hours):
+    auto_off: bool = False
+    since: int = 0  # set by the server: a change never triggers a turn-off for hours that already ended
+
+
 class Settings(Hours):
     tariff: float = Field(gt=0, le=100)
-    units: dict[str, Hours] = Field(default_factory=dict, max_length=100)
+    units: dict[str, UnitHours] = Field(default_factory=dict, max_length=100)
     target_temp: int = Field(ge=22, le=28)
     pct_per_degree: float = Field(ge=0, le=10)
 
@@ -230,12 +285,13 @@ def logout(response: Response):
 
 @app.get("/api/state", dependencies=[Depends(auth)])
 def state():
-    return {**live, "demo": DEMO, "control": CONTROL, "ai": bool(AI_KEY) or DEMO, "sample": DEMO and not AI_KEY, "ai_name": AI_NAME, "poll": POLL,
+    units = [{**u, "auto_off_at": t[1] if (t := next_off(u["id"])) else None} for u in live["units"]]
+    return {**live, "units": units, "temporary": TEMPORARY, "demo": DEMO, "control": CONTROL, "ai": bool(AI_KEY) or DEMO, "sample": DEMO and not AI_KEY, "ai_name": AI_NAME, "poll": POLL,
             "stale": time.time() - live["at"] > POLL * 3, "login": bool(APP_PASSWORD)}
 
 
 async def apply(unit_id, wanted, source):
-    """The only path that changes a unit. Always the result of a signed-in person's tap."""
+    """The only path that changes a unit: a signed-in person's tap, or an automatic turn-off they switched on."""
     if not CONTROL:
         raise HTTPException(403, "Read-only mode. Set CONTROL_ENABLED=true to allow control.")
     unit = next((u for u in live["units"] if u["id"] == unit_id), None)
@@ -273,6 +329,19 @@ async def control(unit_id: str, cmd: Command):
     if not wanted:
         raise HTTPException(422, "Nothing to change.")
     return await apply(unit_id, wanted, "manual")
+
+
+@app.post("/api/units/{unit_id}/extend", dependencies=[Depends(auth)])
+def extend(unit_id: str):
+    t = next_off(unit_id)
+    if not t:
+        raise HTTPException(409, "No automatic turn-off is coming up for this unit.")
+    if t[1] - t[0] >= 6 * 3600:
+        raise HTTPException(409, "It can be extended by 6 hours at most.")
+    with db() as c, c:
+        c.execute("""INSERT INTO auto_off(unit,end_,extra) VALUES(?,?,3600)
+            ON CONFLICT(unit,end_) DO UPDATE SET extra=extra+3600""", (unit_id, t[0]))
+    return {"off_at": t[1] + 3600}
 
 
 def open_proposals():
@@ -327,8 +396,13 @@ def get_settings():
 
 @app.put("/api/settings", dependencies=[Depends(auth)])
 def put_settings(body: Settings):
+    old, new = settings()["units"], body.model_dump()
+    for uid, h in new["units"].items():
+        before = old.get(uid) or {}
+        same = all(before.get(k) == h[k] for k in ("open", "close", "workdays", "auto_off"))
+        h["since"] = before.get("since", 0) if same else int(time.time())
     with db() as c, c:
-        c.execute("INSERT OR REPLACE INTO settings VALUES(1,?)", (body.model_dump_json(),))
+        c.execute("INSERT OR REPLACE INTO settings VALUES(1,?)", (json.dumps(new),))
     return settings()
 
 

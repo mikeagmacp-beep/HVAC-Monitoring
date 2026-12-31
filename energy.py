@@ -24,6 +24,20 @@ def is_open(h, d):
     return (today and now >= start) or (before and now < end)
 
 
+def periods(h, d):
+    """Operating periods (start, end) near local time d. Empty for 24-hour schedules, which have no end."""
+    if h["open"] == h["close"]:
+        return []
+    out = []
+    for back in (-2, -1, 0, 1):
+        day = d + timedelta(days=back)
+        if day.weekday() in h["workdays"]:
+            start, end = (day.replace(hour=int(t[:2]), minute=int(t[3:]), second=0, microsecond=0)
+                          for t in (h["open"], h["close"]))
+            out.append((start, end + timedelta(days=1) if end < start else end))
+    return out
+
+
 def analyse(rows, units, cfg, days):
     """rows: (unit, ts, on, mode, set_temp, room_temp, power_w, secs, kwh)"""
     daily = defaultdict(lambda: [0.0, 0.0])
