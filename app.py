@@ -46,7 +46,13 @@ last = {}
 fails = []
 ai_last = 0.0
 proposals = {}  # waiting for a person to approve; cleared on restart
-PROPOSAL_LIFE = 1800
+PROPOSAL_LIFE = 3600
+REVIEW_EVERY = int(env("AI_REVIEW_MINUTES", "60")) * 60  # automatic review while the dashboard is open; 0 = off
+if REVIEW_EVERY:
+    REVIEW_EVERY = max(1800, REVIEW_EVERY)
+review = dict(next=0.0, text="")
+dismissed = {}  # (unit, changes) -> time until which automatic reviews stay quiet about it
+ai_lock = asyncio.Lock()
 
 
 def db():
@@ -283,7 +289,9 @@ async def approve(pid: str):
 
 @app.post("/api/proposals/{pid}/dismiss", dependencies=[Depends(auth)])
 def dismiss(pid: str):
-    proposals.pop(pid, None)
+    p = proposals.pop(pid, None)
+    if p:
+        dismissed[(p["unit"], json.dumps(p["changes"], sort_keys=True))] = time.time() + 4 * 3600
     return {"ok": True}
 
 
@@ -330,7 +338,7 @@ Reply with the submit_plan tool. summary: plain text, no markdown, under 180 wor
 and one thing to verify on site. proposals: setting changes for units that are online, each worth making right now
 at local_time. A person approves each one, so never say a change has been made. Rules: propose at most one entry per
 unit; include only settings that differ from now; set_temp 22 to 28 and no more than 2 degrees from the current
-value; never propose turning a unit on. Propose turning off only outside working hours, and say in the reason to
+value, except that a unit now below 22 may go to exactly 22 and one above 28 to exactly 28; never propose turning a unit on. Propose turning off only outside working hours, and say in the reason to
 confirm the room is empty. If a room is not reaching its set temperature or has an error, advise inspection first.
 An empty proposals list is a good answer when nothing should change."""
 
@@ -365,7 +373,11 @@ def check_proposals(raw, refs, cfg):
         else:
             t = p.get("set_temp")
             if t is not None:
-                if type(t) is not int or not 22 <= t <= 28 or u["set_temp"] is None or abs(t - u["set_temp"]) > 2:
+                cur = u["set_temp"]
+                if type(t) is not int or not 22 <= t <= 28 or cur is None:
+                    continue
+                # 2 degrees at most, except to bring a unit outside 22-28 back to the nearest limit
+                if abs(t - cur) > 2 and t != min(28, max(22, cur)):
                     continue
                 ch["set_temp"] = t
             if p.get("mode") in MODES:
@@ -385,7 +397,7 @@ def check_proposals(raw, refs, cfg):
 
 def sample_plan(units, cfg):
     """Demo without an AI key: a fixed rule, clearly labelled, so the approval steps can be tried."""
-    out = [dict(unit=r, set_temp=min(cfg["target_temp"], u["set_temp"] + 2),
+    out = [dict(unit=r, set_temp=max(22, min(cfg["target_temp"], u["set_temp"] + 2)),
                 reason=f"Set below your {cfg['target_temp']}°C target. Check comfort after the change.")
            for r, u in units.items() if u["on"] and u["set_temp"] < cfg["target_temp"]]
     return {"summary": "Sample advice, not written by AI. It shows how approval works in the demo. "
@@ -402,13 +414,37 @@ async def ai(body: Ask):
     if AI_KEY and time.time() - ai_last < 10:
         raise HTTPException(429, "Please wait a few seconds before asking again.")
     ai_last = time.time()
+    async with ai_lock:
+        return await make_plan(body, auto=False)
+
+
+async def make_plan(body, auto):
     cfg = settings()
     refs = {f"unit{i}": dict(u) for i, u in enumerate(live["units"], 1)}
     plan = await ask_ai(body, refs, cfg) if AI_KEY else sample_plan(refs, cfg)
     new = check_proposals(plan.get("proposals"), refs, cfg)
+    if auto:
+        now = time.time()
+        new = [p for p in new if dismissed.get((p["unit"], json.dumps(p["changes"], sort_keys=True)), 0) < now]
     proposals.clear()
     proposals.update({p["id"]: p for p in new})
-    return {"text": str(plan.get("summary") or "No summary was returned."), "proposals": new}
+    review.update(next=time.time() + REVIEW_EVERY, text=str(plan.get("summary") or "No summary was returned."))
+    return {"text": review["text"], "proposals": new}
+
+
+@app.post("/api/review", dependencies=[Depends(auth)])
+async def auto_review():
+    """Called by an open dashboard. Runs the AI only when a review is due, and never changes a unit."""
+    async with ai_lock:
+        fresh = live["units"] and time.time() - live["at"] <= POLL * 3
+        due = REVIEW_EVERY and (AI_KEY or DEMO) and time.time() >= review["next"]
+        if due and fresh and any(u["on"] and u["online"] for u in live["units"]):
+            review["next"] = time.time() + 900  # if the AI fails, wait 15 minutes
+            try:
+                await make_plan(Ask(), auto=True)
+            except Exception as e:
+                print("automatic review failed:", getattr(e, "detail", type(e).__name__), flush=True)
+        return {"text": review["text"], "proposals": open_proposals()}
 
 
 async def ask_ai(body, refs, cfg):
