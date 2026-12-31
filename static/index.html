@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Aurelia AC Energy Manager</title>
+<link rel="icon" type="image/png" href="/logo.png"><link rel="apple-touch-icon" href="/logo.png">
 <style>
 :root{color-scheme:light;--bg:#f6f1ea;--card:#fffdfa;--ink:#2a2018;--mute:#6a594a;--line:#e2d6c8;--tan:#d7b491;--soft:#f1e7db;--accent:#7a4f2d;--accent2:#5f3c21;--on-accent:#fff;--work:#b0702f;--after:#1f6fa8;--warn:#7a4300;--warnbg:#fdf0db;--bad:#a52a20;--good:#22693f;--serif:Georgia,"Times New Roman",serif}
 *{box-sizing:border-box}
@@ -12,6 +13,7 @@ main,.bar{max-width:1140px;margin:auto;padding:0 20px}
 header{background:#efe6dc url(/banner.jpg) 50% 22%/cover no-repeat;border-bottom:3px solid var(--tan);position:relative}
 header::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(246,241,234,.97) 0,rgba(246,241,234,.92) 48%,rgba(239,230,220,.35) 100%)}
 .bar{position:relative;display:flex;justify-content:space-between;align-items:center;gap:16px;padding-top:26px;padding-bottom:24px}
+.logo{width:76px;height:76px;border-radius:14px;border:2px solid #fff;box-shadow:0 2px 8px rgba(42,32,24,.25);flex:none}.ttl{flex:1;min-width:0}
 .brand{font:500 .82rem/1 var(--serif);letter-spacing:.28em;text-transform:uppercase;color:var(--accent);margin:0 0 10px}
 h1{font:500 1.6rem/1.2 var(--serif);letter-spacing:.06em;text-transform:uppercase;margin:0 0 6px}
 h2{font:500 1.02rem/1.3 var(--serif);letter-spacing:.12em;text-transform:uppercase;margin:34px 0 12px;color:var(--accent2)}
@@ -49,12 +51,12 @@ label{display:block;font-size:.86rem;color:var(--mute)}label>input,label>select{
 dialog{color:var(--ink);background:var(--bg);border:1px solid var(--line);border-top:4px solid var(--tan);border-radius:14px;padding:20px;width:min(540px,calc(100vw - 24px));max-height:88vh;overflow:auto;box-shadow:0 18px 50px rgba(42,32,24,.3)}dialog::backdrop{background:rgba(42,32,24,.5)}
 #popText{white-space:pre-wrap}#popMsg:empty{display:none}
 #login{max-width:400px;margin:48px auto;border-top:3px solid var(--tan);padding:24px}#login button{width:100%}
-@media(max-width:600px){main,.bar{padding-left:16px;padding-right:16px}h1{font-size:1.2rem}.bar{padding-top:20px;padding-bottom:18px}.stats{grid-template-columns:1fr 1fr;gap:10px}.stats .card{padding:14px}.stat b{font-size:1.3rem}}
+@media(max-width:600px){main,.bar{padding-left:16px;padding-right:16px}h1{font-size:1.05rem}.logo{width:58px;height:58px}.bar{gap:12px;padding-top:20px;padding-bottom:18px}.stats{grid-template-columns:1fr 1fr;gap:10px}.stats .card{padding:14px}.stat b{font-size:1.3rem}}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
-<header><div class="bar"><div><p class="brand">Aurelia</p><h1>AC Energy Manager</h1><div class="mute" id="stamp">Engineering Office</div></div><button id="logout" hidden>Sign out</button></div></header>
+<header><div class="bar"><img class="logo" src="/logo.png" alt="" onerror="this.remove()"><div class="ttl"><p class="brand">Aurelia</p><h1>AC Energy Manager</h1><div class="mute" id="stamp">Engineering Office</div></div><button id="logout" hidden>Sign out</button></div></header>
 <main>
 <form id="login" class="card" hidden>
   <label>Dashboard password<input id="pw" type="password" autocomplete="current-password" required></label>
@@ -88,7 +90,8 @@ dialog{color:var(--ink);background:var(--bg);border:1px solid var(--line);border
       <label>Default hours end<input name="close" type="time" required></label></div>
       <p class="mute">Default days</p><div class="row days" id="wd"></div>
       <h3 style="margin-top:20px">Operating hours for each AC</h3>
-      <p class="mute">Used for savings and AI advice. They do not switch an AC on or off. For 24 hours, use the same start and end time. For a night shift, the end can be earlier than the start.</p>
+      <p class="mute">Used for savings and AI advice. Tick <b>Turn off automatically</b> to also switch the AC off at its end time on the ticked days. It never turns an AC on. If someone turns it on again after that, it stays on. For 24 hours, use the same start and end time. For a night shift, the end can be earlier than the start.</p>
+      <p class="note" id="temp" hidden><b>Automatic turn-off is not reliable on this server.</b> It has no permanent storage, so it can sleep and lose these settings when nobody is using the dashboard.</p>
       <div class="grid" id="uh" style="margin:12px 0"></div>
       <p class="mute">The ₱12 rate and 4% saving are starting examples. Replace the rate with the one on your bill.</p>
       <button class="main">Save settings</button></form></details>
@@ -113,6 +116,7 @@ async function send(id,cmd){
   if(busy.has(id))return;busy.add(id);drawUnits();
   try{const r=await api('units/'+encodeURIComponent(id),'POST',cmd);toast(r.confirmed?'Done. The unit confirmed the change.':'Sent, but not confirmed yet. Check the unit.')}
   catch(e){toast(e.message)}finally{busy.delete(id);delete pending[id];await state();history()}}
+async function extend(u){try{const r=await api(`units/${encodeURIComponent(u.id)}/extend`,'POST');toast(`${u.name} will turn off at ${new Date(r.off_at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}.`)}catch(e){toast(e.message)}state()}
 function step(u,d){const v=Math.min(30,Math.max(18,(pending[u.id]??u.set_temp??24)+d));pending[u.id]=v;drawUnits();clearTimeout(timers[u.id]);timers[u.id]=setTimeout(()=>send(u.id,{set_temp:v}),1200)}
 const stat=(k,v,n)=>el('div',{className:'card stat'},el('span',{className:'k'},k),el('b',{},v),el('span',{className:'mute'},n));
 function drawUnits(){
@@ -128,6 +132,7 @@ function drawUnits(){
       el('div',{className:'row between'},el('div',{},el('h3',{},u.name),el('span',{className:!u.online?'bad st':u.on?'on':'mute off'},!u.online?'Offline':u.on?'On':'Off')),pw),
       el('div',{className:'temps'},el('div',{},el('div',{className:'room'},f(u.room_temp,'°')),el('span',{className:'mute'},'Room')),
         el('div',{},el('div',{className:'step'},b('−','Lower',()=>step(u,-1)),el('b',{},f(pending[u.id]??u.set_temp,'°C')),b('+','Raise',()=>step(u,1))),el('div',{className:'mute',style:'text-align:center'},'Set'))),
+      u.auto_off_at&&u.on?el('div',{className:'row between',style:'margin-bottom:12px'},el('span',{},'Turns off at '+new Date(u.auto_off_at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})),b('+1 hour','Extend',()=>extend(u))):null,
       el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px'},el('label',{},'Mode',pick('mode',['cool','dry','fan'])),el('label',{},'Fan',pick('fan',['auto','low','medium','high']))),
       el('dl',{},...rows.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},String(v))])))}));
   const up=S.units.filter(u=>u.online),kw=up.filter(u=>u.power_w!=null),bad=S.units.filter(u=>!u.online||u.error).length;
@@ -137,7 +142,7 @@ function drawUnits(){
   if(a)document.querySelector(`[data-f="${CSS.escape(a)}"]`)?.focus()}
 async function state(){
   try{S=await api('state')}catch(e){if($('login').hidden){$('err').textContent=e.message;$('err').hidden=false}return}
-  $('login').hidden=true;$('app').hidden=false;$('logout').hidden=!S.login;$('demo').hidden=!S.demo;$('readonly').hidden=S.control;
+  $('login').hidden=true;$('app').hidden=false;$('logout').hidden=!S.login;$('demo').hidden=!S.demo;$('readonly').hidden=S.control;$('temp').hidden=!S.temporary;
   $('err').hidden=!(S.error||S.stale&&S.at);$('err').textContent=S.error||'Readings are old. Waiting for new data.';
   $('stamp').textContent=S.at?'Engineering Office · Updated '+new Date(S.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'Engineering Office';
   $('aiNote').textContent=S.sample?'Demo sample, not real AI. Proposed changes wait for your approval.':S.ai?'Uses '+S.ai_name+'. Reviews your readings and last 14 days. Proposed changes wait for your approval.':'Off. Add GROQ_API_KEY to turn it on. The savings above work without it.';$('askBtn').disabled=!S.ai;
@@ -199,13 +204,13 @@ async function loadSettings(){
   cfg=s;$('wd').replaceChildren(...days(s.workdays));
   $('uh').replaceChildren(...S.units.map(u=>{
     const own=s.units[u.id],h=own||s,box=el('div',{style:'display:grid;gap:10px;margin-top:10px',hidden:!own},
-      el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px'},el('label',{},'Start',el('input',{type:'time',className:'o',value:h.open,required:true})),el('label',{},'End',el('input',{type:'time',className:'c',value:h.close,required:true}))),el('div',{className:'row days'},...days(h.workdays)));
+      el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px'},el('label',{},'Start',el('input',{type:'time',className:'o',value:h.open,required:true})),el('label',{},'End',el('input',{type:'time',className:'c',value:h.close,required:true}))),el('div',{className:'row days'},...days(h.workdays)),el('div',{className:'days'},el('label',{},el('input',{type:'checkbox',className:'auto',checked:!!own?.auto_off}),'Turn off automatically at the end time')));
     const c=el('section',{className:'card'},el('h3',{},u.name),el('div',{className:'days'},el('label',{},el('input',{type:'checkbox',className:'own',checked:!!own,onchange:e=>box.hidden=!e.target.checked}),'Use its own hours')),box);c.dataset.uid=u.id;return c}))}
 let cfg={units:{}},unitKey='';
 const days=w=>['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,i)=>el('label',{},el('input',{type:'checkbox',className:'d',value:String(i),checked:w.includes(i)}),d)),picked=n=>[...n.querySelectorAll('.d:checked')].map(x=>+x.value);
 $('settings').onsubmit=async e=>{e.preventDefault();const g=n=>e.target.elements[n].value,units={...cfg.units};
-  for(const c of $('uh').children){if(c.querySelector('.own').checked)units[c.dataset.uid]={open:c.querySelector('.o').value,close:c.querySelector('.c').value,workdays:picked(c)};else delete units[c.dataset.uid]}
-  try{await api('settings','PUT',{tariff:+g('tariff'),target_temp:+g('target_temp'),pct_per_degree:+g('pct_per_degree'),open:g('open'),close:g('close'),workdays:picked($('wd')),units});cfg.units=units;toast('Settings saved.');energy()}catch(x){toast(x.message)}};
+  for(const c of $('uh').children){if(c.querySelector('.own').checked)units[c.dataset.uid]={open:c.querySelector('.o').value,close:c.querySelector('.c').value,workdays:picked(c),auto_off:c.querySelector('.auto').checked};else delete units[c.dataset.uid]}
+  try{await api('settings','PUT',{tariff:+g('tariff'),target_temp:+g('target_temp'),pct_per_degree:+g('pct_per_degree'),open:g('open'),close:g('close'),workdays:picked($('wd')),units});cfg.units=units;toast('Settings saved.');state();energy()}catch(x){toast(x.message)}};
 $('ask').onsubmit=async e=>{e.preventDefault();$('askBtn').disabled=true;$('answer').textContent='Reviewing your data…';
   try{const r=await api('ai','POST',{question:$('q').value});$('answer').textContent=r.text;shown=r.proposals.map(p=>p.id).join();drawProps(r.proposals,r.text)}catch(x){$('answer').textContent=x.message}$('askBtn').disabled=!S.ai};
 $('login').onsubmit=async e=>{e.preventDefault();try{await api('login','POST',{password:$('pw').value});$('pw').value='';$('loginErr').textContent='';state()}catch(x){$('loginErr').textContent=x.message}};
