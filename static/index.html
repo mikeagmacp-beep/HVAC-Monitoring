@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AC Energy Manager</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef2f2;--card:#fff;--ink:#17272b;--mute:#55686d;--line:#d5dedf;--accent:#0b6472;--on-accent:#fff;--work:#2a78d6;--after:#eb6834;--warn:#8a4b00;--warnbg:#fff1da;--bad:#b3261e;--good:#176b3a}
+@media(prefers-color-scheme:dark){:root{--bg:#101719;--card:#191f21;--ink:#e8eff0;--mute:#a0b0b4;--line:#323d40;--accent:#6cc5d3;--on-accent:#08262b;--warn:#ffcf87;--warnbg:#3a2b12;--bad:#ff9d94;--good:#7fd6a0}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main,header{max-width:1080px;margin:auto;padding:0 16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:18px}
+h1{font-size:1.3rem;margin:0}h2{font-size:1.1rem;margin:28px 0 10px}h3{font-size:1rem;margin:0}
+p{margin:6px 0}.mute{color:var(--mute);font-size:.9rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;min-width:0}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.stats{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.stat b{display:block;font-size:1.5rem;font-variant-numeric:tabular-nums}
+.note{background:var(--warnbg);color:var(--warn);border-radius:10px;padding:10px 14px;margin:12px 0}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:9px;min-height:44px;padding:8px 14px}
+button{cursor:pointer}button.main{background:var(--accent);color:var(--on-accent);border-color:var(--accent);font-weight:600}
+button:disabled,select:disabled{opacity:.5;cursor:not-allowed}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.between{justify-content:space-between}
+.temps{display:flex;align-items:center;justify-content:space-between;margin:14px 0}
+.room{font-size:2.2rem;font-weight:650;line-height:1}
+.step{display:flex;align-items:center;gap:8px}.step button{width:44px;padding:0;font-size:1.3rem}.step b{min-width:52px;text-align:center;font-size:1.15rem}
+dl{display:grid;grid-template-columns:1fr auto;gap:4px 12px;margin:14px 0 0;font-size:.9rem}dt{color:var(--mute)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
+label{display:block;font-size:.9rem;color:var(--mute)}label>input,label>select{display:block;width:100%;color:var(--ink);margin-top:4px}
+.on{color:var(--good);font-weight:600}.bad{color:var(--bad);font-weight:600}
+.rec{display:grid;gap:6px;align-content:start}.save{font-size:1.15rem;font-weight:650}
+.key{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+#tip{min-height:1.5em}svg{display:block;width:100%;height:auto}svg text{fill:var(--mute);font-size:12px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{text-align:right;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}th:first-child,td:first-child{text-align:left}
+#answer{white-space:pre-wrap}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+.days label{display:flex;align-items:center;gap:6px;color:var(--ink)}.days input{width:20px;min-height:20px;margin:0}
+#toast{position:fixed;left:16px;right:16px;bottom:16px;max-width:520px;margin:auto;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:10px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><div><h1>AC Energy Manager</h1><div class="mute" id="stamp"></div></div><button id="logout" hidden>Sign out</button></header>
+<main>
+<form id="login" class="card" style="max-width:380px;margin:40px auto" hidden>
+  <label>Dashboard password<input id="pw" type="password" autocomplete="current-password" required></label>
+  <p class="bad" id="loginErr" role="alert"></p><button class="main">Sign in</button>
+</form>
+<div id="app" hidden>
+  <div class="note" id="demo" hidden><b>Demo.</b> These units and readings are simulated. No real AC is connected.</div>
+  <div class="note" id="readonly" hidden><b>Read-only.</b> Control is off until CONTROL_ENABLED is set to true.</div>
+  <div class="note" id="err" role="alert" hidden></div>
+  <h2>Units</h2><div class="grid" id="units"></div>
+  <div class="row between"><h2>Energy</h2><select id="days" aria-label="Period"><option value="7">Last 7 days</option><option value="14" selected>Last 14 days</option><option value="30">Last 30 days</option></select></div>
+  <div class="stats" id="stats"></div>
+  <div class="card" style="margin-top:12px"><h3>Daily energy, kWh</h3>
+    <p class="mute"><span class="key" style="background:var(--work)"></span>Working hours &nbsp; <span class="key" style="background:var(--after)"></span>After hours</p>
+    <div id="chart"></div><div class="mute" id="tip" aria-live="polite"></div>
+    <details><summary>Table by unit</summary><div class="scroll" id="table"></div></details></div>
+  <h2>Recommended savings</h2><div class="grid" id="recs"></div>
+  <h2>AI adviser</h2>
+  <div class="card"><p class="mute" id="aiNote"></p>
+    <form id="ask"><label>Question (optional)<input id="q" maxlength="500" placeholder="Which unit should I fix first?"></label>
+    <p><button class="main" id="askBtn">Get AI advice</button></p></form><div id="answer" aria-live="polite"></div></div>
+  <div class="grid" id="props" style="margin-top:12px"></div>
+  <details class="card" style="margin-top:12px"><summary>Change history</summary><div id="log"></div></details>
+  <details class="card" style="margin:28px 0 80px"><summary>Settings</summary>
+    <form id="settings"><div class="grid">
+      <label>Electricity rate, ₱ per kWh<input name="tariff" type="number" step="0.01" min="0.01" max="100" required></label>
+      <label>Target temperature, °C<input name="target_temp" type="number" min="22" max="28" required></label>
+      <label>Assumed saving per °C, %<input name="pct_per_degree" type="number" step="0.5" min="0" max="10" required></label>
+      <label>Working hours start<input name="open" type="time" required></label>
+      <label>Working hours end<input name="close" type="time" required></label></div>
+      <p class="mute">Working days</p><div class="row days" id="wd"></div>
+      <p class="mute">The ₱12 rate and 4% saving are starting examples. Replace the rate with the one on your bill.</p>
+      <button class="main">Save settings</button></form></details>
+</div>
+</main>
+<div id="toast" role="status" hidden></div>
+<script>
+const $=id=>document.getElementById(id),pending={},timers={},busy=new Set();let S,loaded=false,tt;
+const el=(t,p={},...k)=>{const e=document.createElement(t);for(const[a,v]of Object.entries(p))a in e?e[a]=v:e.setAttribute(a,v);e.append(...k.filter(x=>x!=null));return e};
+const f=(v,u='')=>v==null?'–':v+u,peso=n=>n==null?'–':'₱'+n.toLocaleString();
+function toast(m){$('toast').textContent=m;$('toast').hidden=false;clearTimeout(tt);tt=setTimeout(()=>$('toast').hidden=true,5000)}
+async function api(path,method='GET',body){
+  const r=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body&&JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(r.status==401&&path!='login')showLogin();
+  if(!r.ok)throw Error(typeof d.detail=='string'?d.detail:'Please check the values and try again.');return d}
+function showLogin(){$('login').hidden=false;$('app').hidden=true;$('logout').hidden=true}
+async function send(id,cmd){
+  if(busy.has(id))return;busy.add(id);drawUnits();
+  try{const r=await api('units/'+encodeURIComponent(id),'POST',cmd);toast(r.confirmed?'Done. The unit confirmed the change.':'Sent, but not confirmed yet. Check the unit.')}
+  catch(e){toast(e.message)}finally{busy.delete(id);delete pending[id];await state();history()}}
+function step(u,d){const v=Math.min(30,Math.max(18,(pending[u.id]??u.set_temp??24)+d));pending[u.id]=v;drawUnits();clearTimeout(timers[u.id]);timers[u.id]=setTimeout(()=>send(u.id,{set_temp:v}),1200)}
+function drawUnits(){
+  const a=document.activeElement?.dataset?.f;
+  $('units').replaceChildren(...S.units.map(u=>{
+    const off=!S.control||!u.online||busy.has(u.id);
+    const pick=(k,o)=>{const s=el('select',{disabled:off,onchange:e=>send(u.id,{[k]:e.target.value})},...(o.includes(u[k])?[]:[el('option',{value:u[k],disabled:true},'Other')]),...o.map(x=>el('option',{value:x},x[0].toUpperCase()+x.slice(1))));s.value=u[k];s.dataset.f=u.id+k;return s};
+    const b=(x,t,fn)=>{const e=el('button',{disabled:off,onclick:fn,'aria-label':t+' '+u.name},x);e.dataset.f=u.id+t;return e};
+    const rows=[['Power draw',f(u.power_w,' W')],['Humidity',f(u.humidity,'%')],['Outdoor',f(u.outdoor_temp,'°C')],['Compressor',f(u.comp_hz,' Hz')],['Indoor coil',f(u.coil_temp,'°C')],['Discharge',f(u.discharge_temp,'°C')],['Error code',u.error||'None']];
+    if(u.plan_expires)rows.push(['Plan expires',u.plan_expires]);
+    const pw=b(busy.has(u.id)?'Sending…':u.on?'Turn off':'Turn on','Power',()=>send(u.id,{on:!u.on}));if(!u.on)pw.className='main';
+    return el('section',{className:'card'},
+      el('div',{className:'row between'},el('div',{},el('h3',{},u.name),el('span',{className:!u.online?'bad':u.on?'on':'mute'},!u.online?'Offline':u.on?'On':'Off')),pw),
+      el('div',{className:'temps'},el('div',{},el('div',{className:'room'},f(u.room_temp,'°')),el('span',{className:'mute'},'Room')),
+        el('div',{},el('div',{className:'step'},b('−','Lower',()=>step(u,-1)),el('b',{},f(pending[u.id]??u.set_temp,'°C')),b('+','Raise',()=>step(u,1))),el('div',{className:'mute',style:'text-align:center'},'Set'))),
+      el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px'},el('label',{},'Mode',pick('mode',['cool','dry','fan'])),el('label',{},'Fan',pick('fan',['auto','low','medium','high']))),
+      el('dl',{},...rows.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},String(v))])))}));
+  if(!S.units.length)$('units').append(el('p',{className:'card'},S.error?'No units loaded.':'Loading units…'));
+  if(a)document.querySelector(`[data-f="${CSS.escape(a)}"]`)?.focus()}
+async function state(){
+  try{S=await api('state')}catch(e){if($('login').hidden){$('err').textContent=e.message;$('err').hidden=false}return}
+  $('login').hidden=true;$('app').hidden=false;$('logout').hidden=!S.login;$('demo').hidden=!S.demo;$('readonly').hidden=S.control;
+  $('err').hidden=!(S.error||S.stale&&S.at);$('err').textContent=S.error||'Readings are old. Waiting for new data.';
+  $('stamp').textContent=S.at?'Updated '+new Date(S.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
+  $('aiNote').textContent=S.sample?'Demo sample, not real AI. Proposed changes wait for your approval.':S.ai?'Uses '+S.ai_name+'. Reviews your readings and last 14 days. Proposed changes wait for your approval.':'Off. Add GROQ_API_KEY to turn it on. The savings above work without it.';$('askBtn').disabled=!S.ai;
+  if(!document.activeElement?.matches('#units select'))drawUnits();
+  if(!loaded){loaded=true;loadSettings();energy();history();api('proposals').then(drawProps).catch(()=>{});setTimeout(energy,4000)}}
+function chart(d){
+  if(!d.length)return el('p',{},'No energy logged yet.');
+  const W=Math.max(300,Math.min(1000,$('chart').clientWidth||700)),H=220,L=36,B=26,T=10,n=d.length,max=Math.max(1,...d.map(x=>x.work+x.after));
+  const raw=max/4,mag=10**Math.floor(Math.log10(raw)),st=[1,2,5,10].map(x=>x*mag).find(x=>x>=raw),top=st*Math.ceil(max/st),y=v=>H-B-v/top*(H-B-T),bw=(W-L)/n,w=Math.min(30,bw*.65);
+  const ns='http://www.w3.org/2000/svg',s=document.createElementNS(ns,'svg'),add=(t,a,x)=>{const e=document.createElementNS(ns,t);for(const k in a)e.setAttribute(k,a[k]);if(x!=null)e.textContent=x;s.append(e);return e};
+  s.setAttribute('viewBox',`0 0 ${W} ${H}`);s.setAttribute('role','group');s.setAttribute('aria-label','Daily energy bars');
+  for(let v=0;v<=top+1e-9;v+=st){add('line',{x1:L,x2:W,y1:y(v),y2:y(v),stroke:'var(--line)'});add('text',{x:L-6,y:y(v)+4,'text-anchor':'end'},+v.toFixed(2))}
+  const every=Math.ceil(n/(W/62)),bar=(x,a,b,c,round)=>{if(b<=a)return;const y1=y(b),h=Math.max(1,y(a)-y1),r=round?Math.min(4,h):0;add('path',{fill:c,d:`M${x},${y1+h}V${y1+r}Q${x},${y1} ${x+r},${y1}H${x+w-r}Q${x+w},${y1} ${x+w},${y1+r}V${y1+h}Z`})};
+  d.forEach((p,i)=>{const x=L+i*bw+(bw-w)/2,lab=new Date(p.date+'T00:00').toLocaleDateString([],{month:'short',day:'numeric'}),gap=p.work&&p.after?st*2/(y(0)-y(st)):0;
+    bar(x,0,p.work,'var(--work)',!p.after);bar(x,p.work+gap,p.work+p.after,'var(--after)',true);
+    if(i%every==0)add('text',{x:x+w/2,y:H-6,'text-anchor':'middle'},lab);
+    const msg=`${lab}: ${p.work.toFixed(1)} kWh working hours, ${p.after.toFixed(1)} kWh after hours`,h=add('rect',{x:L+i*bw,y:0,width:bw,height:H-B,fill:'transparent',tabindex:0,role:'img','aria-label':msg});
+    for(const ev of['pointerenter','click','focus'])h.addEventListener(ev,()=>$('tip').textContent=msg)});
+  return s}
+async function energy(){
+  let e;try{e=await api('energy?days='+$('days').value)}catch(x){return toast(x.message)}
+  const stat=(k,v,n)=>el('div',{className:'card stat'},el('span',{className:'mute'},k),el('b',{},v),el('span',{className:'mute'},n));
+  $('stats').replaceChildren(stat('Used',e.kwh+' kWh',`${e.days_logged} days logged`),stat('Cost',peso(e.cost),'at your set rate'),
+    stat('Monthly pace',peso(e.month_cost),e.enough?`${e.month_kwh} kWh, 30 days`:`needs ${e.min_days} days of data`),stat('Possible saving',e.enough?peso(e.save_peso):'–',e.enough?`${e.save_kwh} kWh a month, estimate`:'needs more data'));
+  $('chart').replaceChildren(chart(e.daily));$('tip').textContent='Tap a bar for its values.';
+  const h=['Unit','kWh','Cost','Run h','After-hours h','After-hours kWh','Avg set °C'];
+  $('table').replaceChildren(el('table',{},el('thead',{},el('tr',{},...h.map(x=>el('th',{},x)))),el('tbody',{},...e.units.map(u=>el('tr',{},...[u.name,u.kwh,peso(u.cost),u.run_hours,u.after_hours,u.after_kwh,f(u.avg_set)].map(x=>el('td',{},String(x))))))));
+  $('recs').replaceChildren(...e.recommendations.map(r=>{
+    const u=S.units.find(x=>x.id==r.unit),can=r.action&&u&&S.control&&u.online&&u.set_temp<r.action.set_temp;
+    return el('section',{className:'card rec'},el('span',{className:'mute'},r.name),el('h3',{},r.title),
+      r.peso_month?el('div',{className:'save'},`Up to ${peso(r.peso_month)} a month`):el('div',{className:'mute'},r.kind=='save'?'Saving shown after more data':'Needs checking'),
+      el('p',{className:'mute'},r.detail),can?el('button',{onclick:()=>confirm(`Set ${r.name} to ${r.action.set_temp}°C now?`)&&send(r.unit,r.action)},`Set to ${r.action.set_temp}°C`):null)}));
+  if(!e.recommendations.length)$('recs').append(el('p',{className:'card'},e.enough?'No savings found with your current settings.':'Still collecting data.'))}
+const words=c=>Object.entries(c).map(([k,v])=>k=='on'?(v?'On':'Off'):k=='set_temp'?v+'°C':(k=='fan'?'Fan ':'Mode ')+v).join(', ');
+function drawProps(ps){
+  $('props').replaceChildren(...ps.map(p=>{
+    const card=el('section',{className:'card rec'}),act=async(what,b)=>{card.querySelectorAll('button').forEach(x=>x.disabled=true);if(what=='approve')b.textContent='Sending…';
+      try{const r=await api(`proposals/${p.id}/${what}`,'POST');if(what=='approve')toast(r.confirmed?'Done. The unit confirmed the change.':'Sent, but not confirmed yet. Check the unit.')}catch(e){toast(e.message)}
+      card.remove();if(what=='approve'){await state();history()}};
+    const ok=el('button',{className:'main',disabled:!S.control,onclick:e=>act('approve',e.target)},'Approve'),no=el('button',{onclick:e=>act('dismiss',e.target)},'Dismiss');
+    card.append(el('span',{className:'mute'},S.sample?'Sample proposal':'AI proposal'),el('h3',{},p.name),el('div',{className:'save'},`${words(p.before)} → ${words(p.changes)}`),el('p',{className:'mute'},p.reason),
+      el('div',{className:'row'},ok,no),el('span',{className:'mute'},S.control?`Expires ${new Date(p.expires*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`:'Read-only mode. Turn on control to approve.'));return card}))}
+async function history(){try{const a=await api('actions');$('log').replaceChildren(...(a.length?a.map(x=>el('p',{},`${new Date(x.ts*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}: ${x.name}, ${words(x.before)} → ${words(x.after)} (${x.source}, ${x.result})`)):[el('p',{className:'mute'},'No changes yet.')]))}catch{}}
+async function loadSettings(){
+  const s=await api('settings');for(const i of $('settings').elements)if(i.name&&i.name in s)i.value=s[i.name];
+  $('wd').replaceChildren(...['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,i)=>el('label',{},el('input',{type:'checkbox',value:String(i),checked:s.workdays.includes(i)}),d)))}
+$('settings').onsubmit=async e=>{e.preventDefault();const g=n=>e.target.elements[n].value;
+  try{await api('settings','PUT',{tariff:+g('tariff'),target_temp:+g('target_temp'),pct_per_degree:+g('pct_per_degree'),open:g('open'),close:g('close'),workdays:[...$('wd').querySelectorAll(':checked')].map(x=>+x.value)});toast('Settings saved.');energy()}catch(x){toast(x.message)}};
+$('ask').onsubmit=async e=>{e.preventDefault();$('askBtn').disabled=true;$('answer').textContent='Reviewing your data…';
+  try{const r=await api('ai','POST',{question:$('q').value});$('answer').textContent=r.text;drawProps(r.proposals)}catch(x){$('answer').textContent=x.message}$('askBtn').disabled=!S.ai};
+$('login').onsubmit=async e=>{e.preventDefault();try{await api('login','POST',{password:$('pw').value});$('pw').value='';$('loginErr').textContent='';state()}catch(x){$('loginErr').textContent=x.message}};
+$('logout').onclick=async()=>{await api('logout','POST');location.reload()};
+$('days').onchange=energy;state();setInterval(()=>{if(!$('app').hidden&&!document.hidden)state()},15000);setInterval(()=>{if(!$('app').hidden&&!document.hidden)energy()},300000);
+</script>
+</body>
+</html>
