@@ -195,6 +195,12 @@ def banner():
     return FileResponse(f) if f.is_file() else Response(status_code=204)
 
 
+@app.get("/logo.png")
+def logo():
+    f = Path(__file__).parent / "static" / "logo.png"
+    return FileResponse(f) if f.is_file() else Response(status_code=404)
+
+
 @app.get("/healthz")
 def health():
     return {"ok": True}
