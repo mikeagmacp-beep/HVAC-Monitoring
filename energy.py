@@ -1,22 +1,36 @@
 """Energy totals and savings checks. Plain arithmetic - no AI in this file."""
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Manila")
 MIN_DAYS = 3  # logged time needed before projecting a month
 
 
+def hours_for(cfg, uid):
+    """A unit's own operating hours, or the default ones."""
+    return (cfg.get("units") or {}).get(uid) or cfg
+
+
+def is_open(h, d):
+    """True if local time d is inside operating hours. Same start and end = 24 hours.
+    If the end is earlier than the start, the shift runs past midnight and belongs to the day it began."""
+    now, start, end = d.strftime("%H:%M"), h["open"], h["close"]
+    today, before = d.weekday() in h["workdays"], (d - timedelta(days=1)).weekday() in h["workdays"]
+    if start == end:
+        return today
+    if start < end:
+        return today and start <= now < end
+    return (today and now >= start) or (before and now < end)
+
+
 def analyse(rows, units, cfg, days):
     """rows: (unit, ts, on, mode, set_temp, room_temp, power_w, secs, kwh)"""
-    oh, om = map(int, cfg["open"].split(":"))
-    ch, cm = map(int, cfg["close"].split(":"))
-    start, end, workdays = oh * 60 + om, ch * 60 + cm, set(cfg["workdays"])
     daily = defaultdict(lambda: [0.0, 0.0])
     per = defaultdict(lambda: defaultdict(float))
     for uid, ts, on, mode, st, room, power, secs, kwh in rows:
         d = datetime.fromtimestamp(ts, TZ)
-        inside = d.weekday() in workdays and start <= d.hour * 60 + d.minute < end
+        inside = is_open(hours_for(cfg, uid), d)
         p = per[uid]
         p["secs"] += secs
         p["kwh"] += kwh
@@ -59,12 +73,13 @@ def analyse(rows, units, cfg, days):
                 "It has been cooling, but reports 0 W. Its kWh and savings cannot be calculated.")
             continue
         if p["after_run"] >= 3600 and p["after_kwh"] > 0:
-            add(uid, "save", "Turn off outside working hours",
-                f"Ran {p['after_run']/3600:.1f} h outside {cfg['open']}-{cfg['close']} and used "
+            h = hours_for(cfg, uid)
+            add(uid, "save", "Turn off outside operating hours",
+                f"Ran {p['after_run']/3600:.1f} h outside its operating hours ({h['open']}-{h['close']}) and used "
                 f"{p['after_kwh']:.1f} kWh. The saving assumes none of that running was needed.", p["after_kwh"])
         if p["low_secs"] >= 3600 and p["low_save"] > 0:
-            add(uid, "save", f"Try {cfg['target_temp']}°C during working hours",
-                f"Set below {cfg['target_temp']}°C for {p['low_secs']/3600:.1f} working hours. The saving is a rough "
+            add(uid, "save", f"Try {cfg['target_temp']}°C during operating hours",
+                f"Set below {cfg['target_temp']}°C for {p['low_secs']/3600:.1f} operating hours. The saving is a rough "
                 f"estimate using {cfg['pct_per_degree']:g}% per degree. Check comfort and humidity first.",
                 p["low_save"], {"set_temp": cfg["target_temp"]})
         if p["cool"] >= 7200 and p["miss"] / p["cool"] >= .4:

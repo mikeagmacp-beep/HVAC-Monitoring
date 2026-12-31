@@ -10,7 +10,7 @@ import time
 from contextlib import asynccontextmanager, closing
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from daikin import FANS, MODES, DaikinClient, DaikinError, DemoClient, demo_history
-from energy import TZ, analyse
+from energy import TZ, analyse, hours_for, is_open
 
 env = os.environ.get
 USER, PASSWORD = env("DAIKIN_USERNAME", ""), env("DAIKIN_PASSWORD", "")
@@ -38,7 +38,7 @@ if (not DEMO or AI_KEY) and len(APP_PASSWORD) < 10:
     raise SystemExit("Set APP_PASSWORD (10+ characters) before using real units or an AI key.")
 
 DEFAULTS = dict(tariff=12.0, open="08:00", close="18:00", workdays=[0, 1, 2, 3, 4],
-                target_temp=25, pct_per_degree=4.0)
+                target_temp=25, pct_per_degree=4.0, units={})
 client = DemoClient() if DEMO else DaikinClient(USER, PASSWORD)
 lock = asyncio.Lock()
 live = dict(units=[], at=0, error="")
@@ -166,11 +166,15 @@ class Command(BaseModel):
 HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
 
 
-class Settings(BaseModel):
-    tariff: float = Field(gt=0, le=100)
+class Hours(BaseModel):
     open: str = Field(pattern=HHMM)
     close: str = Field(pattern=HHMM)
-    workdays: list[int] = Field(max_length=7)
+    workdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(max_length=7)
+
+
+class Settings(Hours):
+    tariff: float = Field(gt=0, le=100)
+    units: dict[str, Hours] = Field(default_factory=dict, max_length=100)
     target_temp: int = Field(ge=22, le=28)
     pct_per_degree: float = Field(ge=0, le=10)
 
@@ -182,6 +186,13 @@ class Ask(BaseModel):
 @app.get("/")
 def home():
     return FileResponse(Path(__file__).parent / "static" / "index.html")
+
+
+@app.get("/banner.jpg")
+def banner():
+    """Optional header photo: put banner.jpg in the static folder."""
+    f = Path(__file__).parent / "static" / "banner.jpg"
+    return FileResponse(f) if f.is_file() else Response(status_code=204)
 
 
 @app.get("/healthz")
@@ -310,8 +321,6 @@ def get_settings():
 
 @app.put("/api/settings", dependencies=[Depends(auth)])
 def put_settings(body: Settings):
-    if body.open >= body.close or any(d not in range(7) for d in body.workdays):
-        raise HTTPException(422, "Closing time must be later than opening time.")
     with db() as c, c:
         c.execute("INSERT OR REPLACE INTO settings VALUES(1,?)", (body.model_dump_json(),))
     return settings()
@@ -338,8 +347,9 @@ Reply with the submit_plan tool. summary: plain text, no markdown, under 180 wor
 and one thing to verify on site. proposals: setting changes for units that are online, each worth making right now
 at local_time. A person approves each one, so never say a change has been made. Rules: propose at most one entry per
 unit; include only settings that differ from now; set_temp 22 to 28 and no more than 2 degrees from the current
-value, except that a unit now below 22 may go to exactly 22 and one above 28 to exactly 28; never propose turning a unit on. Propose turning off only outside working hours, and say in the reason to
+value, except that a unit now below 22 may go to exactly 22 and one above 28 to exactly 28; never propose turning a unit on. Propose turning a unit off only when its in_operating_hours is false, and say in the reason to
 confirm the room is empty. If a room is not reaching its set temperature or has an error, advise inspection first.
+In operating_hours, workdays run from 0 = Monday, and equal open and close times mean 24 hours.
 An empty proposals list is a good answer when nothing should change."""
 
 PLAN = {
@@ -360,14 +370,13 @@ def check_proposals(raw, refs, cfg):
     """Re-check everything the AI proposes. Anything outside the limits is dropped, never adjusted."""
     out, used = [], set()
     local = datetime.now(TZ)
-    working = local.weekday() in cfg["workdays"] and cfg["open"] <= local.strftime("%H:%M") < cfg["close"]
     for p in raw if isinstance(raw, list) else []:
         u = refs.get(p.get("unit")) if isinstance(p, dict) else None
         if not u or not u["online"] or u["id"] in used:
             continue
         ch = {}
         if p.get("turn_off") is True:
-            if working or not u["on"]:
+            if is_open(hours_for(cfg, u["id"]), local) or not u["on"]:
                 continue
             ch["on"] = False
         else:
@@ -456,8 +465,13 @@ async def ask_ai(body, refs, cfg):
         row["unit"] = ids.get(row["unit"])
     keep = ("name", "online", "on", "mode", "fan", "set_temp", "room_temp", "outdoor_temp", "humidity",
             "power_w", "comp_hz", "coil_temp", "discharge_temp", "error")
-    data.update(demo=DEMO, settings=cfg, local_time=datetime.now(TZ).strftime("%A %H:%M"),
-                now=[{"unit": r, **{k: u[k] for k in keep}} for r, u in refs.items()])
+    local = datetime.now(TZ)
+    data.update(demo=DEMO, settings={k: v for k, v in cfg.items() if k in ("tariff", "target_temp", "pct_per_degree")},
+                local_time=local.strftime("%A %H:%M"),
+                now=[{"unit": r, **{k: u[k] for k in keep},
+                      "in_operating_hours": is_open(hours_for(cfg, u["id"]), local),
+                      "operating_hours": {k: hours_for(cfg, u["id"])[k] for k in ("open", "close", "workdays")}}
+                     for r, u in refs.items()])
     question = body.question.strip() or "Review my AC energy use and propose changes that save energy."
     text = f"DATA:\n{json.dumps(data, separators=(',', ':'))}\n\nQUESTION: {question}"
     return await (ask_groq if GROQ_KEY else ask_claude)(text)
