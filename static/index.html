@@ -43,6 +43,7 @@ label{display:block;font-size:.86rem;color:var(--mute)}label>input,label>select{
 .on{color:var(--good);font-weight:600}.bad{color:var(--bad);font-weight:600}.on::before,.off::before,.bad.st::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:6px}
 .rec{display:grid;gap:6px;align-content:start;border-left:3px solid var(--tan)}.save{font-size:1.15rem;font-weight:650;color:var(--accent2)}
 .key{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.wx{display:grid;grid-template-columns:repeat(7,minmax(108px,1fr));gap:8px;overflow-x:auto;padding-bottom:6px}.wx div{background:var(--soft);border-radius:10px;padding:12px 10px;text-align:center;font-size:.85rem}.wx b{display:block}.wx .t{font-size:1.25rem;margin:2px 0}.wx i{font-style:normal;font-size:1.5rem;line-height:1.5;display:block}a{color:var(--accent)}
 #tip{min-height:1.5em}svg{display:block;width:100%;height:auto}svg text{fill:var(--mute);font-size:12px}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.88rem}th,td{text-align:right;padding:9px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th{font-size:.76rem;letter-spacing:.04em;color:var(--mute)}th:first-child,td:first-child{text-align:left}
 #answer{white-space:pre-wrap}#answer:not(:empty){margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--accent2)}summary::after{content:"+";margin-left:auto;font-size:1.3rem;font-weight:400}details[open]>summary::after{content:"\2212"}summary::-webkit-details-marker{display:none}
@@ -75,7 +76,11 @@ dialog{color:var(--ink);background:var(--bg);border:1px solid var(--line);border
     <div id="chart"></div><div class="mute" id="tip" aria-live="polite"></div>
     <details><summary>Table by unit</summary><div class="scroll" id="table"></div></details></div>
   <h2>Recommended savings</h2><div class="grid" id="recs"></div>
-  <h2>AI adviser</h2>
+  <h2>7-day forecast</h2>
+  <div class="card"><p class="mute" id="wxNote" style="margin-top:0"></p><div class="wx" id="wx" tabindex="0" role="region" aria-label="7-day forecast"></div>
+    <p><button id="wxAsk">Analyse this week with AI</button></p>
+    <p class="mute" id="wxBy">Weather data from <a href="https://www.met.no/en" target="_blank" rel="noopener">MET Norway</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, summarised by day. Highs are approximate. Feels-like is calculated here.</p></div>
+  <h2 id="aiH">AI adviser</h2>
   <div class="card"><p class="mute" id="aiNote"></p>
     <form id="ask"><label>Question (optional)<input id="q" maxlength="500" placeholder="Which unit should I fix first?"></label>
     <p><button class="main" id="askBtn">Get AI advice</button></p></form><div id="answer" aria-live="polite"></div></div>
@@ -88,10 +93,11 @@ dialog{color:var(--ink);background:var(--bg);border:1px solid var(--line);border
       <label>Assumed saving per °C, %<input name="pct_per_degree" type="number" step="0.5" min="0" max="10" required></label>
       <label>Default hours start<input name="open" type="time" required></label>
       <label>Default hours end<input name="close" type="time" required></label></div>
+      <label style="margin-top:14px">About the rooms, for the AI adviser<input name="site_notes" maxlength="500"></label>
       <p class="mute">Default days</p><div class="row days" id="wd"></div>
       <h3 style="margin-top:20px">Operating hours for each AC</h3>
-      <p class="mute">Used for savings and AI advice. Tick <b>Turn off automatically</b> to also switch the AC off at its end time on the ticked days. It never turns an AC on. If someone turns it on again after that, it stays on. For 24 hours, use the same start and end time. For a night shift, the end can be earlier than the start.</p>
-      <p class="note" id="temp" hidden><b>Automatic turn-off is not reliable on this server.</b> It has no permanent storage, so it can sleep and lose these settings when nobody is using the dashboard.</p>
+      <p class="mute">Used for savings and AI advice. Tick <b>Turn off automatically</b> to also switch the AC off at its end time on the ticked days. It does not turn an AC on in the morning. If someone turns it on again after that, it stays on. For 24 hours, use the same start and end time. For a night shift, the end can be earlier than the start.</p>
+      <p class="note" id="temp" hidden><b>Automatic turn-off and rest periods are not reliable on this server.</b> It has no permanent storage, so it can sleep and lose these settings when nobody is using the dashboard.</p>
       <div class="grid" id="uh" style="margin:12px 0"></div>
       <p class="mute">The ₱12 rate and 4% saving are starting examples. Replace the rate with the one on your bill.</p>
       <button class="main">Save settings</button></form></details>
@@ -116,6 +122,8 @@ async function send(id,cmd){
   if(busy.has(id))return;busy.add(id);drawUnits();
   try{const r=await api('units/'+encodeURIComponent(id),'POST',cmd);toast(r.confirmed?'Done. The unit confirmed the change.':'Sent, but not confirmed yet. Check the unit.')}
   catch(e){toast(e.message)}finally{busy.delete(id);delete pending[id];await state();history()}}
+const hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+async function keepOff(u){try{await api(`units/${encodeURIComponent(u.id)}/keep-off`,'POST');toast(u.name+' will stay off.')}catch(e){toast(e.message)}state()}
 async function extend(u){try{const r=await api(`units/${encodeURIComponent(u.id)}/extend`,'POST');toast(`${u.name} will turn off at ${new Date(r.off_at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}.`)}catch(e){toast(e.message)}state()}
 function step(u,d){const v=Math.min(30,Math.max(18,(pending[u.id]??u.set_temp??24)+d));pending[u.id]=v;drawUnits();clearTimeout(timers[u.id]);timers[u.id]=setTimeout(()=>send(u.id,{set_temp:v}),1200)}
 const stat=(k,v,n)=>el('div',{className:'card stat'},el('span',{className:'k'},k),el('b',{},v),el('span',{className:'mute'},n));
@@ -132,6 +140,8 @@ function drawUnits(){
       el('div',{className:'row between'},el('div',{},el('h3',{},u.name),el('span',{className:!u.online?'bad st':u.on?'on':'mute off'},!u.online?'Offline':u.on?'On':'Off')),pw),
       el('div',{className:'temps'},el('div',{},el('div',{className:'room'},f(u.room_temp,'°')),el('span',{className:'mute'},'Room')),
         el('div',{},el('div',{className:'step'},b('−','Lower',()=>step(u,-1)),el('b',{},f(pending[u.id]??u.set_temp,'°C')),b('+','Raise',()=>step(u,1))),el('div',{className:'mute',style:'text-align:center'},'Set'))),
+      u.rest_until&&!u.on?el('div',{className:'row between',style:'margin-bottom:12px'},el('span',{},'Resting. Turns back on at '+hm(u.rest_until)),b('Keep off','Keep off',()=>keepOff(u))):null,
+      u.next_rest&&u.on?el('p',{className:'mute',style:'margin:0 0 12px'},'Next rest at '+hm(u.next_rest)):null,
       u.auto_off_at&&u.on?el('div',{className:'row between',style:'margin-bottom:12px'},el('span',{},'Turns off at '+new Date(u.auto_off_at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})),b('+1 hour','Extend',()=>extend(u))):null,
       el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px'},el('label',{},'Mode',pick('mode',['cool','dry','fan'])),el('label',{},'Fan',pick('fan',['auto','low','medium','high']))),
       el('dl',{},...rows.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},String(v))])))}));
@@ -147,7 +157,7 @@ async function state(){
   $('stamp').textContent=S.at?'Engineering Office · Updated '+new Date(S.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'Engineering Office';
   $('aiNote').textContent=S.sample?'Demo sample, not real AI. Proposed changes wait for your approval.':S.ai?'Uses '+S.ai_name+'. Reviews your readings and last 14 days. Proposed changes wait for your approval.':'Off. Add GROQ_API_KEY to turn it on. The savings above work without it.';$('askBtn').disabled=!S.ai;
   if(!document.activeElement?.matches('#units select'))drawUnits();
-  if(!loaded){loaded=true;energy();history();review();setTimeout(review,8000);setTimeout(energy,4000)}
+  if(!loaded){loaded=true;wxLoad();setTimeout(wxLoad,8000);energy();history();review();setTimeout(review,8000);setTimeout(energy,4000)}
   const key=S.units.map(u=>u.id).join();if(key!=unitKey||!$('wd').children.length){unitKey=key;loadSettings()}}
 function chart(d){
   if(!d.length)return el('p',{},'No energy logged yet.');
@@ -199,23 +209,32 @@ let checking=false,shown='';
 async function review(){if(checking||!S||!S.ai)return;checking=true;try{const r=await api('review','POST'),k=r.proposals.map(p=>p.id).join();if(k!=shown){shown=k;drawProps(r.proposals,r.text);if(r.text)$('answer').textContent=r.text}}catch{}checking=false}
 $('later').onclick=()=>$('pop').close();
 async function history(){try{const a=await api('actions');$('log').replaceChildren(...(a.length?a.map(x=>el('p',{},`${new Date(x.ts*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}: ${x.name}, ${words(x.before)} → ${words(x.after)} (${x.source}, ${x.result})`)):[el('p',{className:'mute'},'No changes yet.')]))}catch{}}
+const sky=s=>/thunder/.test(s)?['⛈️','Thunderstorm']:/sleet|snow/.test(s)?['🌨️','Snow']:/rain/.test(s)?['🌧️',/light/.test(s)?'Light rain':/heavy/.test(s)?'Heavy rain':'Rain']:/fog/.test(s)?['🌫️','Fog']:/partly/.test(s)?['⛅','Partly cloudy']:/cloudy/.test(s)?['☁️','Cloudy']:/fair/.test(s)?['🌤️','Mostly clear']:/clear/.test(s)?['☀️','Clear']:['–',''];
+async function wxLoad(){try{const r=await api('forecast');$('wxBy').hidden=r.demo||!r.days.length;$('wxAsk').disabled=!S.ai||!r.days.length;
+  $('wxNote').textContent=r.demo?'Simulated forecast for the demo.':r.days.length?r.place+(r.at?', updated '+hm(r.at):'')+'. Outdoor weather: a basement room without windows is affected less.':r.error||'Loading the forecast…';
+  $('wx').replaceChildren(...r.days.map(d=>{const[k,n]=sky(d.sky);return el('div',{},el('b',{},d.rest_of_today?'Rest of today':new Date(d.date+'T00:00').toLocaleDateString([],{weekday:'short',day:'numeric'})),el('i',{'aria-hidden':'true'},k),el('span',{},n),el('b',{className:'t'},`${d.high}° / ${d.low}°`),el('span',{className:'mute'},`Feels ${d.feels_like}°`),el('br'),el('span',{className:'mute'},`Humidity ${d.humidity}%`),el('br'),el('span',{className:'mute'},`Rain ${d.rain_mm} mm`))}))}catch{}}
+$('wxAsk').onclick=()=>{$('q').value='Check the 7-day forecast. Which days need energy management, and what should we do?';$('aiH').scrollIntoView({behavior:'smooth'});$('ask').requestSubmit()};
 async function loadSettings(){
   const s=await api('settings');for(const i of $('settings').elements)if(i.name&&i.name in s)i.value=s[i.name];
   cfg=s;$('wd').replaceChildren(...days(s.workdays));
   $('uh').replaceChildren(...S.units.map(u=>{
-    const own=s.units[u.id],h=own||s,box=el('div',{style:'display:grid;gap:10px;margin-top:10px',hidden:!own},
-      el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px'},el('label',{},'Start',el('input',{type:'time',className:'o',value:h.open,required:true})),el('label',{},'End',el('input',{type:'time',className:'c',value:h.close,required:true}))),el('div',{className:'row days'},...days(h.workdays)),el('div',{className:'days'},el('label',{},el('input',{type:'checkbox',className:'auto',checked:!!own?.auto_off}),'Turn off automatically at the end time')));
+    const own=s.units[u.id],h=own||s;
+    const pick=(cls,o,v)=>{const x=el('select',{className:cls},...o.map(([n,t])=>el('option',{value:n},t)));x.value=v;return x};
+    const times=el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px',hidden:!own?.rest},el('label',{},'Run for',pick('run',[[60,'1 hour'],[120,'2 hours'],[180,'3 hours'],[240,'4 hours'],[360,'6 hours'],[480,'8 hours']],own?.run_min??180)),el('label',{},'Then rest for',pick('rmin',[[15,'15 minutes'],[30,'30 minutes'],[45,'45 minutes'],[60,'1 hour']],own?.rest_min??30)));
+    const rest=el('div',{},el('div',{className:'days'},el('label',{},el('input',{type:'checkbox',className:'rest',checked:!!own?.rest,onchange:e=>times.hidden=!e.target.checked}),'Rest periods (off, then back on)')),times);
+    const box=el('div',{style:'display:grid;gap:10px;margin-top:10px',hidden:!own},
+      el('div',{style:'display:grid;grid-template-columns:1fr 1fr;gap:8px'},el('label',{},'Start',el('input',{type:'time',className:'o',value:h.open,required:true})),el('label',{},'End',el('input',{type:'time',className:'c',value:h.close,required:true}))),el('div',{className:'row days'},...days(h.workdays)),el('div',{className:'days'},el('label',{},el('input',{type:'checkbox',className:'auto',checked:!!own?.auto_off}),'Turn off automatically at the end time')),rest);
     const c=el('section',{className:'card'},el('h3',{},u.name),el('div',{className:'days'},el('label',{},el('input',{type:'checkbox',className:'own',checked:!!own,onchange:e=>box.hidden=!e.target.checked}),'Use its own hours')),box);c.dataset.uid=u.id;return c}))}
 let cfg={units:{}},unitKey='';
 const days=w=>['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,i)=>el('label',{},el('input',{type:'checkbox',className:'d',value:String(i),checked:w.includes(i)}),d)),picked=n=>[...n.querySelectorAll('.d:checked')].map(x=>+x.value);
 $('settings').onsubmit=async e=>{e.preventDefault();const g=n=>e.target.elements[n].value,units={...cfg.units};
-  for(const c of $('uh').children){if(c.querySelector('.own').checked)units[c.dataset.uid]={open:c.querySelector('.o').value,close:c.querySelector('.c').value,workdays:picked(c),auto_off:c.querySelector('.auto').checked};else delete units[c.dataset.uid]}
-  try{await api('settings','PUT',{tariff:+g('tariff'),target_temp:+g('target_temp'),pct_per_degree:+g('pct_per_degree'),open:g('open'),close:g('close'),workdays:picked($('wd')),units});cfg.units=units;toast('Settings saved.');state();energy()}catch(x){toast(x.message)}};
+  for(const c of $('uh').children){if(c.querySelector('.own').checked)units[c.dataset.uid]={open:c.querySelector('.o').value,close:c.querySelector('.c').value,workdays:picked(c),auto_off:c.querySelector('.auto').checked,rest:c.querySelector('.rest').checked,run_min:+c.querySelector('.run').value,rest_min:+c.querySelector('.rmin').value};else delete units[c.dataset.uid]}
+  try{await api('settings','PUT',{tariff:+g('tariff'),target_temp:+g('target_temp'),pct_per_degree:+g('pct_per_degree'),site_notes:g('site_notes'),open:g('open'),close:g('close'),workdays:picked($('wd')),units});cfg.units=units;toast('Settings saved.');state();energy()}catch(x){toast(x.message)}};
 $('ask').onsubmit=async e=>{e.preventDefault();$('askBtn').disabled=true;$('answer').textContent='Reviewing your data…';
   try{const r=await api('ai','POST',{question:$('q').value});$('answer').textContent=r.text;shown=r.proposals.map(p=>p.id).join();drawProps(r.proposals,r.text)}catch(x){$('answer').textContent=x.message}$('askBtn').disabled=!S.ai};
 $('login').onsubmit=async e=>{e.preventDefault();try{await api('login','POST',{password:$('pw').value});$('pw').value='';$('loginErr').textContent='';state()}catch(x){$('loginErr').textContent=x.message}};
 $('logout').onclick=async()=>{await api('logout','POST');location.reload()};
-$('days').onchange=energy;setInterval(()=>{if(!$('app').hidden&&!document.hidden)review()},60000);state();setInterval(()=>{if(!$('app').hidden&&!document.hidden)state()},15000);setInterval(()=>{if(!$('app').hidden&&!document.hidden)energy()},300000);
+$('days').onchange=energy;setInterval(()=>{if(!$('app').hidden&&!document.hidden)review()},60000);state();setInterval(()=>{if(!$('app').hidden&&!document.hidden)state()},15000);setInterval(()=>{if(!$('app').hidden&&!document.hidden){energy();wxLoad()}},300000);
 </script>
 </body>
 </html>
