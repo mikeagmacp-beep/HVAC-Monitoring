@@ -13,7 +13,7 @@ services:
       - key: SECRET_KEY
         generateValue: true
       - key: CONTROL_ENABLED
-        value: "false"
+        value: "true"
       - key: APP_PASSWORD
         sync: false
       - key: DAIKIN_USERNAME
