@@ -36,6 +36,8 @@ label{display:block;font-size:.9rem;color:var(--mute)}label>input,label>select{d
 #answer{white-space:pre-wrap}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
 .days label{display:flex;align-items:center;gap:6px;color:var(--ink)}.days input{width:20px;min-height:20px;margin:0}
 #toast{position:fixed;left:16px;right:16px;bottom:16px;max-width:520px;margin:auto;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:10px}
+dialog{color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:18px;width:min(520px,calc(100vw - 24px));max-height:88vh;overflow:auto}dialog::backdrop{background:rgba(0,0,0,.55)}
+#popText{white-space:pre-wrap}#popMsg:empty{display:none}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -76,6 +78,9 @@ label{display:block;font-size:.9rem;color:var(--mute)}label>input,label>select{d
       <button class="main">Save settings</button></form></details>
 </div>
 </main>
+<dialog id="pop" aria-labelledby="popT"><h2 id="popT" tabindex="-1" autofocus style="margin-top:0;outline:none">AI recommendation</h2>
+  <p id="popText"></p><p id="popMsg" role="status"></p><div id="popProps" style="display:grid;gap:12px"></div>
+  <p><button id="later">Decide later</button></p><p class="mute">Nothing changes until you tap Approve. If you decide later, find these under AI adviser.</p></dialog>
 <div id="toast" role="status" hidden></div>
 <script>
 const $=id=>document.getElementById(id),pending={},timers={},busy=new Set();let S,loaded=false,tt;
@@ -87,7 +92,7 @@ async function api(path,method='GET',body){
   const d=await r.json().catch(()=>({}));
   if(r.status==401&&path!='login')showLogin();
   if(!r.ok)throw Error(typeof d.detail=='string'?d.detail:'Please check the values and try again.');return d}
-function showLogin(){$('login').hidden=false;$('app').hidden=true;$('logout').hidden=true}
+function showLogin(){if($('pop').open)$('pop').close();$('login').hidden=false;$('app').hidden=true;$('logout').hidden=true}
 async function send(id,cmd){
   if(busy.has(id))return;busy.add(id);drawUnits();
   try{const r=await api('units/'+encodeURIComponent(id),'POST',cmd);toast(r.confirmed?'Done. The unit confirmed the change.':'Sent, but not confirmed yet. Check the unit.')}
@@ -117,7 +122,7 @@ async function state(){
   $('stamp').textContent=S.at?'Updated '+new Date(S.at*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
   $('aiNote').textContent=S.sample?'Demo sample, not real AI. Proposed changes wait for your approval.':S.ai?'Uses '+S.ai_name+'. Reviews your readings and last 14 days. Proposed changes wait for your approval.':'Off. Add GROQ_API_KEY to turn it on. The savings above work without it.';$('askBtn').disabled=!S.ai;
   if(!document.activeElement?.matches('#units select'))drawUnits();
-  if(!loaded){loaded=true;loadSettings();energy();history();api('proposals').then(drawProps).catch(()=>{});setTimeout(energy,4000)}}
+  if(!loaded){loaded=true;loadSettings();energy();history();review();setTimeout(review,8000);setTimeout(energy,4000)}}
 function chart(d){
   if(!d.length)return el('p',{},'No energy logged yet.');
   const W=Math.max(300,Math.min(1000,$('chart').clientWidth||700)),H=220,L=36,B=26,T=10,n=d.length,max=Math.max(1,...d.map(x=>x.work+x.after));
@@ -147,14 +152,26 @@ async function energy(){
       el('p',{className:'mute'},r.detail),can?el('button',{onclick:()=>confirm(`Set ${r.name} to ${r.action.set_temp}°C now?`)&&send(r.unit,r.action)},`Set to ${r.action.set_temp}°C`):null)}));
   if(!e.recommendations.length)$('recs').append(el('p',{className:'card'},e.enough?'No savings found with your current settings.':'Still collecting data.'))}
 const words=c=>Object.entries(c).map(([k,v])=>k=='on'?(v?'On':'Off'):k=='set_temp'?v+'°C':(k=='fan'?'Fan ':'Mode ')+v).join(', ');
-function drawProps(ps){
-  $('props').replaceChildren(...ps.map(p=>{
-    const card=el('section',{className:'card rec'}),act=async(what,b)=>{card.querySelectorAll('button').forEach(x=>x.disabled=true);if(what=='approve')b.textContent='Sending…';
-      try{const r=await api(`proposals/${p.id}/${what}`,'POST');if(what=='approve')toast(r.confirmed?'Done. The unit confirmed the change.':'Sent, but not confirmed yet. Check the unit.')}catch(e){toast(e.message)}
-      card.remove();if(what=='approve'){await state();history()}};
-    const ok=el('button',{className:'main',disabled:!S.control,onclick:e=>act('approve',e.target)},'Approve'),no=el('button',{onclick:e=>act('dismiss',e.target)},'Dismiss');
-    card.append(el('span',{className:'mute'},S.sample?'Sample proposal':'AI proposal'),el('h3',{},p.name),el('div',{className:'save'},`${words(p.before)} → ${words(p.changes)}`),el('p',{className:'mute'},p.reason),
-      el('div',{className:'row'},ok,no),el('span',{className:'mute'},S.control?`Expires ${new Date(p.expires*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`:'Read-only mode. Turn on control to approve.'));return card}))}
+function propCard(p){
+  const card=el('section',{className:'card rec'});card.dataset.pid=p.id;
+  const all=()=>document.querySelectorAll(`[data-pid="${CSS.escape(p.id)}"]`);
+  const act=async(what,b)=>{all().forEach(c=>c.querySelectorAll('button').forEach(x=>x.disabled=true));if(what=='approve')b.textContent='Sending…';let m='';
+    try{const r=await api(`proposals/${p.id}/${what}`,'POST');if(what=='approve')m=p.name+': '+(r.confirmed?'done. The unit confirmed the change.':'sent, but not confirmed yet. Check the unit.')}catch(e){m=e.message}
+    all().forEach(c=>c.remove());$('popMsg').textContent=m;if(m)toast(m);if(!$('popProps').children.length&&$('pop').open)$('pop').close();
+    if(what=='approve'){await state();history()}};
+  card.append(el('span',{className:'mute'},S.sample?'Sample proposal':'AI proposal'),el('h3',{},p.name),el('div',{className:'save'},`${words(p.before)} → ${words(p.changes)}`),el('p',{className:'mute'},p.reason),
+    el('div',{className:'row'},el('button',{className:'main',disabled:!S.control,onclick:e=>act('approve',e.target)},'Approve'),el('button',{onclick:e=>act('dismiss',e.target)},'Dismiss')),
+    el('span',{className:'mute'},S.control?`Expires ${new Date(p.expires*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`:'Read-only mode. Turn on control to approve.'));return card}
+const seen=new Set((()=>{try{return JSON.parse(sessionStorage.getItem('seen')||'[]')}catch{return[]}})());
+function drawProps(ps,text){
+  $('props').replaceChildren(...ps.map(propCard));
+  if($('pop').open&&!ps.some(p=>!seen.has(p.id)))return;
+  if(!ps.some(p=>!seen.has(p.id)))return;
+  ps.forEach(p=>seen.add(p.id));try{sessionStorage.setItem('seen',JSON.stringify([...seen].slice(-50)))}catch{}
+  $('popText').textContent=text||'';$('popMsg').textContent='';$('popProps').replaceChildren(...ps.map(propCard));if(!$('pop').open)$('pop').showModal()}
+let checking=false,shown='';
+async function review(){if(checking||!S||!S.ai)return;checking=true;try{const r=await api('review','POST'),k=r.proposals.map(p=>p.id).join();if(k!=shown){shown=k;drawProps(r.proposals,r.text);if(r.text)$('answer').textContent=r.text}}catch{}checking=false}
+$('later').onclick=()=>$('pop').close();
 async function history(){try{const a=await api('actions');$('log').replaceChildren(...(a.length?a.map(x=>el('p',{},`${new Date(x.ts*1000).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}: ${x.name}, ${words(x.before)} → ${words(x.after)} (${x.source}, ${x.result})`)):[el('p',{className:'mute'},'No changes yet.')]))}catch{}}
 async function loadSettings(){
   const s=await api('settings');for(const i of $('settings').elements)if(i.name&&i.name in s)i.value=s[i.name];
@@ -162,10 +179,10 @@ async function loadSettings(){
 $('settings').onsubmit=async e=>{e.preventDefault();const g=n=>e.target.elements[n].value;
   try{await api('settings','PUT',{tariff:+g('tariff'),target_temp:+g('target_temp'),pct_per_degree:+g('pct_per_degree'),open:g('open'),close:g('close'),workdays:[...$('wd').querySelectorAll(':checked')].map(x=>+x.value)});toast('Settings saved.');energy()}catch(x){toast(x.message)}};
 $('ask').onsubmit=async e=>{e.preventDefault();$('askBtn').disabled=true;$('answer').textContent='Reviewing your data…';
-  try{const r=await api('ai','POST',{question:$('q').value});$('answer').textContent=r.text;drawProps(r.proposals)}catch(x){$('answer').textContent=x.message}$('askBtn').disabled=!S.ai};
+  try{const r=await api('ai','POST',{question:$('q').value});$('answer').textContent=r.text;shown=r.proposals.map(p=>p.id).join();drawProps(r.proposals,r.text)}catch(x){$('answer').textContent=x.message}$('askBtn').disabled=!S.ai};
 $('login').onsubmit=async e=>{e.preventDefault();try{await api('login','POST',{password:$('pw').value});$('pw').value='';$('loginErr').textContent='';state()}catch(x){$('loginErr').textContent=x.message}};
 $('logout').onclick=async()=>{await api('logout','POST');location.reload()};
-$('days').onchange=energy;state();setInterval(()=>{if(!$('app').hidden&&!document.hidden)state()},15000);setInterval(()=>{if(!$('app').hidden&&!document.hidden)energy()},300000);
+$('days').onchange=energy;setInterval(()=>{if(!$('app').hidden&&!document.hidden)review()},60000);state();setInterval(()=>{if(!$('app').hidden&&!document.hidden)state()},15000);setInterval(()=>{if(!$('app').hidden&&!document.hidden)energy()},300000);
 </script>
 </body>
 </html>
